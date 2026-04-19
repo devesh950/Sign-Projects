@@ -18,14 +18,18 @@ from PIL import Image
 MEDIAPIPE_AVAILABLE = False
 MEDIAPIPE_ERROR = None
 try:
+    # Suppress graphics library warnings
+    import warnings as warn_suppress
+    warn_suppress.filterwarnings('ignore')
+    
     import mediapipe as mp
     MEDIAPIPE_AVAILABLE = True
-except ImportError as e:
+except (ImportError, OSError) as e:
     MEDIAPIPE_AVAILABLE = False
     MEDIAPIPE_ERROR = str(e)
 except Exception as e:
     MEDIAPIPE_AVAILABLE = False
-    MEDIAPIPE_ERROR = str(e)
+    MEDIAPIPE_ERROR = f"{type(e).__name__}: {str(e)}"
 
 # cv2 will be imported lazily when needed (to avoid libGL.so.1 error on Streamlit Cloud)
 CV2_AVAILABLE = False
