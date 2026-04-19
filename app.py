@@ -2,7 +2,6 @@ import warnings
 warnings.filterwarnings('ignore', category=DeprecationWarning)
 warnings.filterwarnings('ignore', message='.*GetPrototype.*')
 
-# Set environment for headless operation BEFORE importing MediaPipe
 import os
 os.environ['DISPLAY'] = ''
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
@@ -14,19 +13,27 @@ from collections import Counter
 from datetime import datetime
 from PIL import Image
 
-# Check if running on Streamlit Cloud
-IS_STREAMLIT_CLOUD = "STREAMLIT_SERVER_HEADLESS" in os.environ or "streamlit" in os.environ.get("USER", "")
+# Check if running on Streamlit Cloud (headless environment)
+IS_STREAMLIT_CLOUD = "STREAMLIT_SERVER_HEADLESS" in os.environ
 
-# MediaPipe will be imported lazily only when needed
+# Only import MediaPipe if NOT on Streamlit Cloud
 MEDIAPIPE_AVAILABLE = False
 MEDIAPIPE_ERROR = None
 
+if not IS_STREAMLIT_CLOUD:
+    try:
+        import mediapipe as mp
+        MEDIAPIPE_AVAILABLE = True
+    except Exception as e:
+        MEDIAPIPE_AVAILABLE = False
+        MEDIAPIPE_ERROR = str(e)
+
 def load_mediapipe():
-    """Lazily import and initialize MediaPipe only when needed"""
-    global MEDIAPIPE_AVAILABLE, MEDIAPIPE_ERROR
-    
-    if MEDIAPIPE_ERROR == "SKIPPED_ON_CLOUD":
+    """Lazy load MediaPipe - only works locally"""
+    if IS_STREAMLIT_CLOUD:
         return None
+    
+    global MEDIAPIPE_AVAILABLE, MEDIAPIPE_ERROR
     
     try:
         import mediapipe as mp
@@ -37,11 +44,8 @@ def load_mediapipe():
             min_detection_confidence=0.5,
             min_tracking_confidence=0.5
         )
-    except (ImportError, OSError) as e:
-        MEDIAPIPE_ERROR = str(e)
-        return None
     except Exception as e:
-        MEDIAPIPE_ERROR = f"{type(e).__name__}: {str(e)}"
+        MEDIAPIPE_ERROR = str(e)
         return None
 
 # cv2 will be imported lazily when needed (to avoid libGL.so.1 error on Streamlit Cloud)
@@ -394,99 +398,110 @@ col_camera, col_sidebar = st.columns([2.3, 1], gap="large")
 with col_camera:
     st.markdown("""<div class="card camera-card"><h3 class="card-title">🎥 Camera Feed</h3></div>""", unsafe_allow_html=True)
     
-    st.info("📷 Click below to allow camera access and start real-time detection")
-    camera_input = st.camera_input("Allow camera to start detection", key="camera_input")
-    
-    if camera_input is not None:
-        st.markdown('<div class="status-badge status-success">✅ Camera Active</div>', unsafe_allow_html=True)
+    if IS_STREAMLIT_CLOUD:
+        st.warning("📱 **Camera detection is not available on Streamlit Cloud**")
+        st.info("""
+        This app is running on Streamlit Cloud (a headless environment without graphics support).
         
-        # Try to load MediaPipe only when camera input is received
-        hands = load_mediapipe()
+        **To use camera detection:**
+        1. Clone from GitHub: `git clone https://github.com/devesh950/Sign-Projects`
+        2. Install locally: `pip install -r requirements.txt`
+        3. Run: `streamlit run app.py`
         
-        if hands is None:
-            error_msg = MEDIAPIPE_ERROR or "Unknown error"
-            st.error(f"❌ MediaPipe not available: {error_msg}")
-            if "libGL.so.1" in error_msg or IS_STREAMLIT_CLOUD:
-                st.info("💡 Camera detection works best when running locally. Use `streamlit run app.py` on your computer.")
-        else:
-            # Ensure cv2 is imported for landmark drawing
-            if not ensure_cv2():
-                st.warning("⚠️ OpenCV not available - skipping landmark visualization")
-                cv2_available = False
-            else:
-                cv2_available = True
-            
-            # Convert camera image to numpy array
-            image = Image.open(camera_input)
-            frame = np.array(image)
-            rgb_frame = frame
-            
-            # Process frame with MediaPipe
-            results = hands.process(rgb_frame)
-            
-            h, w = rgb_frame.shape[:2]
-            label = "No Hand Detected"
-            color = (100, 100, 100)  # Gray for RGB
-            
-            if results.multi_hand_landmarks and results.multi_handedness:
-                landmarks = results.multi_hand_landmarks[0]
-                handedness = results.multi_handedness[0]
-                
-                # Extract ALL landmark coordinates with x, y
-                landmark_list = []
-                for lm in landmarks.landmark:
-                    landmark_list.extend([lm.x, lm.y])
-                
-                # Predict
-                landmark_array = np.array([landmark_list])
-                try:
-                    if landmark_array.shape[1] != 42:
-                        label = "Invalid Input"
-                    else:
-                        pred = model.predict(landmark_array)
-                        label = str(pred[0])
-                        
-                        if handedness.classification[0].label == 'Right':
-                            color = (0, 255, 0)  # Green for right hand
-                        else:
-                            color = (255, 0, 0)  # Red for left hand
-                        
-                        # Draw landmarks on frame if cv2 available
-                        if cv2_available:
-                            for landmark in landmarks.landmark:
-                                x = int(landmark.x * w)
-                                y = int(landmark.y * h)
-                                cv2.circle(rgb_frame, (x, y), 4, color, -1)
-                        
-                        # Update session state
-                        st.session_state.prediction_history.append(label)
-                        st.session_state.predictions_count[label] += 1
-                        
-                        if len(st.session_state.prediction_history) > 50:
-                            st.session_state.prediction_history.pop(0)
-                
-                except Exception as e:
-                    label = "Prediction Error"
-                    st.error(f"Error during prediction: {str(e)}")
-            
-            # Draw title box with prediction if cv2 available
-            if cv2_available:
-                cv2.rectangle(rgb_frame, (10, 10), (w-10, 70), color, -1)
-                cv2.putText(rgb_frame, f"SIGN: {label}", (20, 55),
-                           cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 2)
-            
-            # Display processed frame
-            st.image(rgb_frame, use_column_width=True, channels="RGB")
-            
-            # Show stats
-            col1, col2 = st.columns(2)
-            with col1:
-                st.metric("Prediction", label)
-            with col2:
-                st.metric("Total Detections", len(st.session_state.prediction_history))
+        You can view statistics and predictions below, but camera features require local setup.
+        """)
     else:
-        st.markdown('<div class="status-badge status-warning">⏸️ Waiting for camera permission</div>', unsafe_allow_html=True)
-        st.info("👆 Click the camera icon above and allow access to your camera to start sign detection")
+        st.info("📷 Click below to allow camera access and start real-time detection")
+        camera_input = st.camera_input("Allow camera to start detection", key="camera_input")
+        
+        if camera_input is not None:
+            st.markdown('<div class="status-badge status-success">✅ Camera Active</div>', unsafe_allow_html=True)
+            
+            # Try to load MediaPipe
+            hands = load_mediapipe()
+            
+            if hands is None:
+                error_msg = MEDIAPIPE_ERROR or "MediaPipe not available"
+                st.error(f"❌ {error_msg}")
+                st.info("Install MediaPipe locally: `pip install mediapipe`")
+            else:
+                # Ensure cv2 is imported for landmark drawing
+                if not ensure_cv2():
+                    cv2_available = False
+                else:
+                    cv2_available = True
+                
+                # Convert camera image to numpy array
+                image = Image.open(camera_input)
+                frame = np.array(image)
+                rgb_frame = frame
+                
+                # Process frame with MediaPipe
+                results = hands.process(rgb_frame)
+                
+                h, w = rgb_frame.shape[:2]
+                label = "No Hand Detected"
+                color = (100, 100, 100)
+                
+                if results.multi_hand_landmarks and results.multi_handedness:
+                    landmarks = results.multi_hand_landmarks[0]
+                    handedness = results.multi_handedness[0]
+                    
+                    # Extract ALL landmark coordinates with x, y
+                    landmark_list = []
+                    for lm in landmarks.landmark:
+                        landmark_list.extend([lm.x, lm.y])
+                    
+                    # Predict
+                    landmark_array = np.array([landmark_list])
+                    try:
+                        if landmark_array.shape[1] != 42:
+                            label = "Invalid Input"
+                        else:
+                            pred = model.predict(landmark_array)
+                            label = str(pred[0])
+                            
+                            if handedness.classification[0].label == 'Right':
+                                color = (0, 255, 0)
+                            else:
+                                color = (255, 0, 0)
+                            
+                            # Draw landmarks on frame if cv2 available
+                            if cv2_available:
+                                for landmark in landmarks.landmark:
+                                    x = int(landmark.x * w)
+                                    y = int(landmark.y * h)
+                                    cv2.circle(rgb_frame, (x, y), 4, color, -1)
+                            
+                            # Update session state
+                            st.session_state.prediction_history.append(label)
+                            st.session_state.predictions_count[label] += 1
+                            
+                            if len(st.session_state.prediction_history) > 50:
+                                st.session_state.prediction_history.pop(0)
+                    
+                    except Exception as e:
+                        label = "Prediction Error"
+                        st.error(f"Error: {str(e)}")
+                
+                # Draw title box with prediction if cv2 available
+                if cv2_available:
+                    cv2.rectangle(rgb_frame, (10, 10), (w-10, 70), color, -1)
+                    cv2.putText(rgb_frame, f"SIGN: {label}", (20, 55),
+                               cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 2)
+                
+                # Display processed frame
+                st.image(rgb_frame, use_column_width=True, channels="RGB")
+                
+                # Show stats
+                col1, col2 = st.columns(2)
+                with col1:
+                    st.metric("Prediction", label)
+                with col2:
+                    st.metric("Total Detections", len(st.session_state.prediction_history))
+        else:
+            st.markdown('<div class="status-badge status-warning">⏸️ Waiting for camera permission</div>', unsafe_allow_html=True)
+            st.info("👆 Click the camera icon above and allow access to your camera to start sign detection")
 
 
 with col_sidebar:
