@@ -21,9 +21,8 @@ Thumbs.db
 # Data
 landmarks.csv
 dataset/
-*.pkl
-model.pkl
 sign_model.h5
+# model.pkl is included for deployment
 
 # Streamlit
 .streamlit/
