@@ -11,11 +11,17 @@ import os
 from PIL import Image
 
 # Try to import MediaPipe (may fail on Streamlit Cloud)
+MEDIAPIPE_AVAILABLE = False
+MEDIAPIPE_ERROR = None
 try:
     import mediapipe as mp
     MEDIAPIPE_AVAILABLE = True
-except ImportError:
+except ImportError as e:
     MEDIAPIPE_AVAILABLE = False
+    MEDIAPIPE_ERROR = str(e)
+except Exception as e:
+    MEDIAPIPE_AVAILABLE = False
+    MEDIAPIPE_ERROR = str(e)
 
 # cv2 will be imported lazily when needed (to avoid libGL.so.1 error on Streamlit Cloud)
 CV2_AVAILABLE = False
@@ -467,6 +473,8 @@ with col_camera:
             st.info("👆 Click the camera icon above and allow access to your camera to start sign detection")
     else:
         st.error("❌ MediaPipe not available. Camera features disabled.")
+        if MEDIAPIPE_ERROR:
+            st.error(f"Error details: {MEDIAPIPE_ERROR}")
         st.info("Please ensure MediaPipe is installed: `pip install mediapipe`")
 
 with col_sidebar:
