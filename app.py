@@ -97,6 +97,24 @@ def ensure_cv2():
             return False
     return True
 
+def get_video_capture():
+    """Get video capture from webcam - returns cv2.VideoCapture or None"""
+    if not ensure_cv2():
+        return None
+    
+    try:
+        # Try camera 0 first (most common)
+        cap = cv2.VideoCapture(0)
+        if cap.isOpened():
+            # Set resolution and FPS
+            cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            cap.set(cv2.CAP_PROP_FPS, 30)
+            return cap
+        return None
+    except:
+        return None
+
 # Check if running on Streamlit Cloud
 IS_STREAMLIT_CLOUD = "STREAMLIT_SERVER_HEADLESS" in os.environ or "streamlit" in os.environ.get("USER", "")
 import time
@@ -441,29 +459,52 @@ with col_camera:
     if st.session_state.camera_running:
         st.markdown('<div class="status-badge status-success">🔴 LIVE</div>', unsafe_allow_html=True)
         
-        # Try to load MediaPipe (optional - camera works without it)
-        hands = load_mediapipe()
-        mediapipe_failed = hands is None
+        # Try to get webcam
+        cap = get_video_capture()
         
-        if mediapipe_failed:
-            st.warning("⚠️ Hand detection unavailable (MediaPipe not loaded)")
-            st.info("Camera feed will show, but sign predictions won't work. You can still see what's on camera.")
-        
-        try:
-            # Always show camera input - works even without MediaPipe
-            camera_input = st.camera_input("📷 Show your hand sign", key="live_camera_input")
+        if cap is None:
+            st.error("❌ Cannot access webcam")
+            st.info("""
+            Possible fixes:
+            1. Check if camera is already in use
+            2. Try unplugging and replugging USB camera
+            3. Restart Streamlit: Ctrl+C then `streamlit run app.py`
+            """)
+        else:
+            # Try to load MediaPipe (optional)
+            hands = load_mediapipe()
+            mediapipe_failed = hands is None
             
-            if camera_input is not None:
-                # Convert camera image to numpy array
-                image = Image.open(camera_input)
-                frame = np.array(image)
-                rgb_frame = frame.copy()
+            if mediapipe_failed:
+                st.warning("⚠️ Hand detection unavailable - showing raw camera only")
+            
+            # Placeholders for live stream
+            frame_placeholder = st.empty()
+            pred_placeholder = st.empty()
+            stats_col1, stats_col2 = st.columns(2)
+            pred_metric = stats_col1.empty()
+            count_metric = stats_col2.empty()
+            
+            # CONTINUOUS LIVE LOOP
+            frame_count = 0
+            max_frames = 300  # Limit frames per session to avoid infinite loops
+            
+            while st.session_state.camera_running and frame_count < max_frames:
+                ret, frame = cap.read()
                 
+                if not ret:
+                    st.error("Failed to read from camera")
+                    break
+                
+                frame_count += 1
+                
+                # Convert BGR to RGB for display
+                rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 h, w = rgb_frame.shape[:2]
                 label = "No Hand"
                 color = (100, 100, 100)
                 
-                # Only process if MediaPipe is available
+                # Process with MediaPipe if available
                 if not mediapipe_failed:
                     try:
                         results = hands.process(rgb_frame)
@@ -486,17 +527,15 @@ with col_camera:
                                     label = str(pred[0])
                                     
                                     if handedness.classification[0].label == 'Right':
-                                        color = (0, 255, 0)  # Green for right
+                                        color = (0, 255, 0)  # Green
                                     else:
-                                        color = (255, 0, 0)  # Red for left
+                                        color = (255, 0, 0)  # Red
                                     
-                                    # Draw landmarks on frame if cv2 available
-                                    cv2_available = ensure_cv2()
-                                    if cv2_available:
-                                        for landmark in landmarks.landmark:
-                                            x = int(landmark.x * w)
-                                            y = int(landmark.y * h)
-                                            cv2.circle(rgb_frame, (x, y), 5, color, -1)
+                                    # Draw landmarks
+                                    for landmark in landmarks.landmark:
+                                        x = int(landmark.x * w)
+                                        y = int(landmark.y * h)
+                                        cv2.circle(rgb_frame, (x, y), 5, color, -1)
                                     
                                     # Update session state
                                     st.session_state.prediction_history.append(label)
@@ -504,39 +543,35 @@ with col_camera:
                                     
                                     if len(st.session_state.prediction_history) > 100:
                                         st.session_state.prediction_history.pop(0)
-                            
-                            except Exception as e:
-                                label = f"Error: {str(e)[:30]}"
-                        
-                        # Draw title box with prediction if cv2 available
-                        cv2_available = ensure_cv2()
-                        if cv2_available:
-                            try:
-                                cv2.rectangle(rgb_frame, (10, 10), (w-10, 80), color, -2)
-                                cv2.putText(rgb_frame, f"SIGN: {label}", (20, 60),
-                                           cv2.FONT_HERSHEY_SIMPLEX, 2, (255, 255, 255), 3)
                             except:
-                                pass
-                    
-                    except Exception as e:
-                        st.error(f"Detection error: {str(e)[:50]}")
+                                label = "Error"
+                    except:
+                        pass
                 
-                # Display frame
-                st.image(rgb_frame, use_column_width=True, channels="RGB")
-                
-                # Show stats
+                # Draw prediction box on frame
                 if not mediapipe_failed:
-                    col1, col2 = st.columns(2)
-                    with col1:
+                    cv2.rectangle(rgb_frame, (10, 10), (w-10, 80), color, -2)
+                    cv2.putText(rgb_frame, f"SIGN: {label}", (20, 60),
+                               cv2.FONT_HERSHEY_SIMPLEX, 2, (255, 255, 255), 3)
+                
+                # Display live frame
+                frame_placeholder.image(rgb_frame, use_column_width=True, channels="RGB")
+                
+                # Update stats
+                if not mediapipe_failed:
+                    with pred_metric:
                         st.metric("Prediction", label)
-                    with col2:
-                        st.metric("Total Detections", len(st.session_state.prediction_history))
-        
-        except Exception as e:
-            st.error(f"Camera error: {str(e)[:80]}")
+                    with count_metric:
+                        st.metric("Detections", len(st.session_state.prediction_history))
+            
+            # Release camera
+            cap.release()
+            
+            if frame_count >= max_frames:
+                st.info("⏸️ Reached frame limit. Click Stop and Start again.")
     else:
         st.markdown('<div class="status-badge status-warning">⏸️ Stopped</div>', unsafe_allow_html=True)
-        st.info("👆 Click **'Start Live Detection'** to see live camera feed")
+        st.info("👆 Click **'Start Live Detection'** to begin LIVE continuous video")
 
 
 with col_sidebar:
