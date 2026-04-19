@@ -441,57 +441,32 @@ with col_camera:
     if st.session_state.camera_running:
         st.markdown('<div class="status-badge status-success">🔴 LIVE</div>', unsafe_allow_html=True)
         
-        # Try to load MediaPipe
+        # Try to load MediaPipe (optional - camera works without it)
         hands = load_mediapipe()
+        mediapipe_failed = hands is None
         
-        if hands is None:
-            st.error(f"❌ MediaPipe Not Available")
+        if mediapipe_failed:
+            st.warning("⚠️ Hand detection unavailable (MediaPipe not loaded)")
+            st.info("Camera feed will show, but sign predictions won't work. You can still see what's on camera.")
+        
+        try:
+            # Always show camera input - works even without MediaPipe
+            camera_input = st.camera_input("📷 Show your hand sign", key="live_camera_input")
             
-            if MEDIAPIPE_ERROR and "libGL" in MEDIAPIPE_ERROR:
-                st.error("""
-                **Graphics Library Missing**
+            if camera_input is not None:
+                # Convert camera image to numpy array
+                image = Image.open(camera_input)
+                frame = np.array(image)
+                rgb_frame = frame.copy()
                 
-                MediaPipe needs graphics libraries. 
+                h, w = rgb_frame.shape[:2]
+                label = "No Hand"
+                color = (100, 100, 100)
                 
-                **Fix it:**
-                - On Ubuntu/Debian: `sudo apt-get install libgl1-mesa-glx`
-                - On Fedora: `sudo dnf install mesa-libGL`
-                - On CentOS: `sudo yum install mesa-libGL`
-                - **Then restart Streamlit**: Press Ctrl+C and run `streamlit run app.py` again
-                """)
-            else:
-                st.info(f"Error: {MEDIAPIPE_ERROR}")
-        else:
-            # Create a placeholder for continuous updates
-            frame_placeholder = st.empty()
-            stats_col1, stats_col2 = st.columns(2)
-            pred_placeholder = stats_col1.empty()
-            count_placeholder = stats_col2.empty()
-            
-            # Ensure cv2 is imported for landmark drawing
-            cv2_available = ensure_cv2()
-            
-            # Continuous camera capture
-            try:
-                camera_input = st.camera_input("📷 Camera", key="live_camera_input")
-                
-                if camera_input is not None:
-                    # Convert camera image to numpy array
-                    image = Image.open(camera_input)
-                    frame = np.array(image)
-                    rgb_frame = frame.copy()
-                    
-                    # Process frame with MediaPipe
+                # Only process if MediaPipe is available
+                if not mediapipe_failed:
                     try:
                         results = hands.process(rgb_frame)
-                    except Exception as e:
-                        st.error(f"Frame processing error: {str(e)}")
-                        results = None
-                    
-                    if results is not None:
-                        h, w = rgb_frame.shape[:2]
-                        label = "No Hand"
-                        color = (100, 100, 100)
                         
                         if results.multi_hand_landmarks and results.multi_handedness:
                             landmarks = results.multi_hand_landmarks[0]
@@ -516,6 +491,7 @@ with col_camera:
                                         color = (255, 0, 0)  # Red for left
                                     
                                     # Draw landmarks on frame if cv2 available
+                                    cv2_available = ensure_cv2()
                                     if cv2_available:
                                         for landmark in landmarks.landmark:
                                             x = int(landmark.x * w)
@@ -530,9 +506,10 @@ with col_camera:
                                         st.session_state.prediction_history.pop(0)
                             
                             except Exception as e:
-                                label = f"Prediction Error: {str(e)}"
+                                label = f"Error: {str(e)[:30]}"
                         
                         # Draw title box with prediction if cv2 available
+                        cv2_available = ensure_cv2()
                         if cv2_available:
                             try:
                                 cv2.rectangle(rgb_frame, (10, 10), (w-10, 80), color, -2)
@@ -540,21 +517,26 @@ with col_camera:
                                            cv2.FONT_HERSHEY_SIMPLEX, 2, (255, 255, 255), 3)
                             except:
                                 pass
-                        
-                        # Display frame
-                        frame_placeholder.image(rgb_frame, use_column_width=True, channels="RGB")
-                        
-                        # Update stats
-                        with pred_placeholder:
-                            st.metric("Current Prediction", label)
-                        with count_placeholder:
-                            st.metric("Total Detections", len(st.session_state.prediction_history))
-            
-            except Exception as e:
-                st.error(f"Camera Error: {str(e)}")
+                    
+                    except Exception as e:
+                        st.error(f"Detection error: {str(e)[:50]}")
+                
+                # Display frame
+                st.image(rgb_frame, use_column_width=True, channels="RGB")
+                
+                # Show stats
+                if not mediapipe_failed:
+                    col1, col2 = st.columns(2)
+                    with col1:
+                        st.metric("Prediction", label)
+                    with col2:
+                        st.metric("Total Detections", len(st.session_state.prediction_history))
+        
+        except Exception as e:
+            st.error(f"Camera error: {str(e)[:80]}")
     else:
         st.markdown('<div class="status-badge status-warning">⏸️ Stopped</div>', unsafe_allow_html=True)
-        st.info("👆 Click **'Start Live Detection'** to begin real-time sign detection")
+        st.info("👆 Click **'Start Live Detection'** to see live camera feed")
 
 
 with col_sidebar:
