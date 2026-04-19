@@ -3,11 +3,29 @@ warnings.filterwarnings('ignore', category=DeprecationWarning)
 warnings.filterwarnings('ignore', message='.*GetPrototype.*')
 
 import streamlit as st
-import cv2
 import numpy as np
 import joblib
 from collections import Counter
 from datetime import datetime
+import os
+
+# Try to import cv2 (may fail on Streamlit Cloud)
+try:
+    import cv2
+    CV2_AVAILABLE = True
+except ImportError:
+    CV2_AVAILABLE = False
+    st.error("⚠️ OpenCV not available. Camera features disabled.")
+
+# Try to import MediaPipe (may fail on Streamlit Cloud)
+try:
+    import mediapipe as mp
+    MEDIAPIPE_AVAILABLE = True
+except ImportError:
+    MEDIAPIPE_AVAILABLE = False
+
+# Check if running on Streamlit Cloud
+IS_STREAMLIT_CLOUD = "STREAMLIT_SERVER_HEADLESS" in os.environ or "streamlit" in os.environ.get("USER", "")
 import time
 
 # Page Configuration
@@ -261,6 +279,19 @@ st.markdown("""
     </div>
 """, unsafe_allow_html=True)
 
+# Show warning if on Streamlit Cloud
+if IS_STREAMLIT_CLOUD:
+    st.warning("""
+        📱 **This app is running on Streamlit Cloud** (cloud environment without camera access)
+        
+        To use the **camera detection feature**, please run this app locally:
+        1. Clone the repository from GitHub
+        2. Install dependencies: `pip install -r requirements.txt`
+        3. Run: `streamlit run app.py`
+        
+        You can view predictions and statistics here, but camera detection requires a local setup.
+    """)
+
 # Load model
 @st.cache_resource
 def load_sign_model():
@@ -354,6 +385,16 @@ with col_camera:
     FRAME_WINDOW = st.image([])
     
     if run:
+        # Check if camera is available
+        if IS_STREAMLIT_CLOUD:
+            st.error("📱 Camera detection not available on Streamlit Cloud. Please run locally!")
+            st.info("🖥️ To run locally:\n```bash\npython -m venv venv\nvenv\\Scripts\\activate\npip install -r requirements.txt\nstreamlit run app.py\n```")
+            st.stop()
+        
+        if not CV2_AVAILABLE or not MEDIAPIPE_AVAILABLE:
+            st.error("❌ Required packages not available. Please check logs.")
+            st.stop()
+        
         # Try to load MediaPipe only when user starts camera
         hands = load_mediapipe()
         if hands is None:
