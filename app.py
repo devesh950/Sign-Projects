@@ -2,12 +2,16 @@ import warnings
 warnings.filterwarnings('ignore', category=DeprecationWarning)
 warnings.filterwarnings('ignore', message='.*GetPrototype.*')
 
+# Set environment for headless operation BEFORE importing MediaPipe
+import os
+os.environ['DISPLAY'] = ''
+os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+
 import streamlit as st
 import numpy as np
 import joblib
 from collections import Counter
 from datetime import datetime
-import os
 from PIL import Image
 
 # Try to import MediaPipe (may fail on Streamlit Cloud)
@@ -32,10 +36,16 @@ def ensure_cv2():
     global CV2_AVAILABLE, cv2
     if cv2 is None:
         try:
+            # Set headless mode environment variables
+            os.environ['DISPLAY'] = ''
+            os.environ['QT_QPA_PLATFORM'] = 'offscreen'
             import cv2 as cv2_module
             cv2 = cv2_module
             CV2_AVAILABLE = True
         except ImportError as e:
+            CV2_AVAILABLE = False
+            return False
+        except Exception as e:
             CV2_AVAILABLE = False
             return False
     return True
