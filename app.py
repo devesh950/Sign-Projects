@@ -13,30 +13,34 @@ from collections import Counter
 from datetime import datetime
 from PIL import Image
 
-# Check if running on Streamlit Cloud (headless environment)
+# Check if running on Streamlit Cloud
 IS_STREAMLIT_CLOUD = "STREAMLIT_SERVER_HEADLESS" in os.environ
 
-# Only import MediaPipe if NOT on Streamlit Cloud
+# Only try to import MediaPipe once at module level
 MEDIAPIPE_AVAILABLE = False
 MEDIAPIPE_ERROR = None
 
-if not IS_STREAMLIT_CLOUD:
+def load_mediapipe():
+    """Load MediaPipe - safe import"""
+    global MEDIAPIPE_AVAILABLE, MEDIAPIPE_ERROR
+    
+    if MEDIAPIPE_AVAILABLE:
+        try:
+            import mediapipe as mp
+            mp_hands = mp.solutions.hands
+            return mp_hands.Hands(
+                static_image_mode=False,
+                max_num_hands=1,
+                min_detection_confidence=0.5,
+                min_tracking_confidence=0.5
+            )
+        except Exception as e:
+            MEDIAPIPE_ERROR = str(e)
+            return None
+    
     try:
         import mediapipe as mp
         MEDIAPIPE_AVAILABLE = True
-    except Exception as e:
-        MEDIAPIPE_AVAILABLE = False
-        MEDIAPIPE_ERROR = str(e)
-
-def load_mediapipe():
-    """Lazy load MediaPipe - only works locally"""
-    if IS_STREAMLIT_CLOUD:
-        return None
-    
-    global MEDIAPIPE_AVAILABLE, MEDIAPIPE_ERROR
-    
-    try:
-        import mediapipe as mp
         mp_hands = mp.solutions.hands
         return mp_hands.Hands(
             static_image_mode=False,
@@ -45,6 +49,7 @@ def load_mediapipe():
             min_tracking_confidence=0.5
         )
     except Exception as e:
+        MEDIAPIPE_AVAILABLE = False
         MEDIAPIPE_ERROR = str(e)
         return None
 
@@ -398,47 +403,36 @@ col_camera, col_sidebar = st.columns([2.3, 1], gap="large")
 with col_camera:
     st.markdown("""<div class="card camera-card"><h3 class="card-title">🎥 Camera Feed</h3></div>""", unsafe_allow_html=True)
     
-    if IS_STREAMLIT_CLOUD:
-        st.warning("📱 **Camera detection is not available on Streamlit Cloud**")
-        st.info("""
-        This app is running on Streamlit Cloud (a headless environment without graphics support).
+    st.info("📷 Click below to allow camera access and start detection")
+    camera_input = st.camera_input("Take a photo", key="camera_input")
+    
+    if camera_input is not None:
+        st.markdown('<div class="status-badge status-success">✅ Photo Captured</div>', unsafe_allow_html=True)
         
-        **To use camera detection:**
-        1. Clone from GitHub: `git clone https://github.com/devesh950/Sign-Projects`
-        2. Install locally: `pip install -r requirements.txt`
-        3. Run: `streamlit run app.py`
+        # Try to load MediaPipe
+        hands = load_mediapipe()
         
-        You can view statistics and predictions below, but camera features require local setup.
-        """)
-    else:
-        st.info("📷 Click below to allow camera access and start real-time detection")
-        camera_input = st.camera_input("Allow camera to start detection", key="camera_input")
-        
-        if camera_input is not None:
-            st.markdown('<div class="status-badge status-success">✅ Camera Active</div>', unsafe_allow_html=True)
+        if hands is None:
+            st.error(f"❌ MediaPipe Error: {MEDIAPIPE_ERROR or 'Unable to load'}")
+            if IS_STREAMLIT_CLOUD:
+                st.info("💡 MediaPipe works best when running locally on your computer. Camera detection requires: `streamlit run app.py`")
+        else:
+            # Try to ensure cv2 is available
+            cv2_available = ensure_cv2()
             
-            # Try to load MediaPipe
-            hands = load_mediapipe()
+            # Convert camera image to numpy array
+            image = Image.open(camera_input)
+            frame = np.array(image)
+            rgb_frame = frame
             
-            if hands is None:
-                error_msg = MEDIAPIPE_ERROR or "MediaPipe not available"
-                st.error(f"❌ {error_msg}")
-                st.info("Install MediaPipe locally: `pip install mediapipe`")
-            else:
-                # Ensure cv2 is imported for landmark drawing
-                if not ensure_cv2():
-                    cv2_available = False
-                else:
-                    cv2_available = True
-                
-                # Convert camera image to numpy array
-                image = Image.open(camera_input)
-                frame = np.array(image)
-                rgb_frame = frame
-                
-                # Process frame with MediaPipe
+            # Process frame with MediaPipe
+            try:
                 results = hands.process(rgb_frame)
-                
+            except Exception as e:
+                st.error(f"Error processing frame: {str(e)}")
+                results = None
+            
+            if results is not None:
                 h, w = rgb_frame.shape[:2]
                 label = "No Hand Detected"
                 color = (100, 100, 100)
@@ -486,9 +480,12 @@ with col_camera:
                 
                 # Draw title box with prediction if cv2 available
                 if cv2_available:
-                    cv2.rectangle(rgb_frame, (10, 10), (w-10, 70), color, -1)
-                    cv2.putText(rgb_frame, f"SIGN: {label}", (20, 55),
-                               cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 2)
+                    try:
+                        cv2.rectangle(rgb_frame, (10, 10), (w-10, 70), color, -1)
+                        cv2.putText(rgb_frame, f"SIGN: {label}", (20, 55),
+                                   cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 2)
+                    except:
+                        pass
                 
                 # Display processed frame
                 st.image(rgb_frame, use_column_width=True, channels="RGB")
@@ -499,9 +496,9 @@ with col_camera:
                     st.metric("Prediction", label)
                 with col2:
                     st.metric("Total Detections", len(st.session_state.prediction_history))
-        else:
-            st.markdown('<div class="status-badge status-warning">⏸️ Waiting for camera permission</div>', unsafe_allow_html=True)
-            st.info("👆 Click the camera icon above and allow access to your camera to start sign detection")
+    else:
+        st.markdown('<div class="status-badge status-warning">⏸️ Ready</div>', unsafe_allow_html=True)
+        st.info("👆 Click above to take a photo of your hand sign")
 
 
 with col_sidebar:
