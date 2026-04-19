@@ -322,6 +322,8 @@ if 'prediction_history' not in st.session_state:
     st.session_state.prediction_history = []
 if 'predictions_count' not in st.session_state:
     st.session_state.predictions_count = Counter()
+if 'camera_running' not in st.session_state:
+    st.session_state.camera_running = False
 
 # Header
 st.markdown("""
@@ -401,104 +403,117 @@ with col4:
 col_camera, col_sidebar = st.columns([2.3, 1], gap="large")
 
 with col_camera:
-    st.markdown("""<div class="card camera-card"><h3 class="card-title">🎥 Camera Feed</h3></div>""", unsafe_allow_html=True)
+    st.markdown("""<div class="card camera-card"><h3 class="card-title">🎥 Live Camera Feed</h3></div>""", unsafe_allow_html=True)
     
-    st.info("📷 Click below to allow camera access and start detection")
-    camera_input = st.camera_input("Take a photo", key="camera_input")
+    # Start/Stop button for live camera
+    col_btn1, col_btn2 = st.columns(2)
     
-    if camera_input is not None:
-        st.markdown('<div class="status-badge status-success">✅ Photo Captured</div>', unsafe_allow_html=True)
+    with col_btn1:
+        if st.button("▶️ Start Live Detection", use_container_width=True, key="start_camera"):
+            st.session_state.camera_running = True
+    
+    with col_btn2:
+        if st.button("⏹️ Stop", use_container_width=True, key="stop_camera"):
+            st.session_state.camera_running = False
+    
+    # Live camera feed
+    if st.session_state.camera_running:
+        st.markdown('<div class="status-badge status-success">🔴 LIVE</div>', unsafe_allow_html=True)
         
-        # Try to load MediaPipe
+        # Create a placeholder for continuous updates
+        frame_placeholder = st.empty()
+        stats_col1, stats_col2 = st.columns(2)
+        pred_placeholder = stats_col1.empty()
+        count_placeholder = stats_col2.empty()
+        
+        # Load MediaPipe once
         hands = load_mediapipe()
+        cv2_available = ensure_cv2()
         
         if hands is None:
             st.error(f"❌ MediaPipe Error: {MEDIAPIPE_ERROR or 'Unable to load'}")
             if IS_STREAMLIT_CLOUD:
-                st.info("💡 MediaPipe works best when running locally on your computer. Camera detection requires: `streamlit run app.py`")
+                st.info("💡 Camera detection requires running locally: `streamlit run app.py`")
         else:
-            # Try to ensure cv2 is available
-            cv2_available = ensure_cv2()
-            
-            # Convert camera image to numpy array
-            image = Image.open(camera_input)
-            frame = np.array(image)
-            rgb_frame = frame
-            
-            # Process frame with MediaPipe
+            # Continuous camera capture
             try:
-                results = hands.process(rgb_frame)
-            except Exception as e:
-                st.error(f"Error processing frame: {str(e)}")
-                results = None
+                camera_input = st.camera_input("📷 Camera", key="live_camera_input")
+                
+                if camera_input is not None:
+                    # Convert camera image to numpy array
+                    image = Image.open(camera_input)
+                    frame = np.array(image)
+                    rgb_frame = frame.copy()
+                    
+                    # Process frame with MediaPipe
+                    results = hands.process(rgb_frame)
+                    
+                    h, w = rgb_frame.shape[:2]
+                    label = "No Hand"
+                    color = (100, 100, 100)
+                    
+                    if results.multi_hand_landmarks and results.multi_handedness:
+                        landmarks = results.multi_hand_landmarks[0]
+                        handedness = results.multi_handedness[0]
+                        
+                        # Extract ALL landmark coordinates with x, y
+                        landmark_list = []
+                        for lm in landmarks.landmark:
+                            landmark_list.extend([lm.x, lm.y])
+                        
+                        # Predict
+                        landmark_array = np.array([landmark_list])
+                        
+                        try:
+                            if landmark_array.shape[1] == 42:
+                                pred = model.predict(landmark_array)
+                                label = str(pred[0])
+                                
+                                if handedness.classification[0].label == 'Right':
+                                    color = (0, 255, 0)  # Green for right
+                                else:
+                                    color = (255, 0, 0)  # Red for left
+                                
+                                # Draw landmarks on frame if cv2 available
+                                if cv2_available:
+                                    for landmark in landmarks.landmark:
+                                        x = int(landmark.x * w)
+                                        y = int(landmark.y * h)
+                                        cv2.circle(rgb_frame, (x, y), 5, color, -1)
+                                
+                                # Update session state
+                                st.session_state.prediction_history.append(label)
+                                st.session_state.predictions_count[label] += 1
+                                
+                                if len(st.session_state.prediction_history) > 100:
+                                    st.session_state.prediction_history.pop(0)
+                        
+                        except Exception as e:
+                            label = "Error"
+                    
+                    # Draw title box with prediction if cv2 available
+                    if cv2_available:
+                        try:
+                            cv2.rectangle(rgb_frame, (10, 10), (w-10, 80), color, -2)
+                            cv2.putText(rgb_frame, f"SIGN: {label}", (20, 60),
+                                       cv2.FONT_HERSHEY_SIMPLEX, 2, (255, 255, 255), 3)
+                        except:
+                            pass
+                    
+                    # Display frame
+                    frame_placeholder.image(rgb_frame, use_column_width=True, channels="RGB")
+                    
+                    # Update stats
+                    with pred_placeholder:
+                        st.metric("Current Prediction", label)
+                    with count_placeholder:
+                        st.metric("Total Detections", len(st.session_state.prediction_history))
             
-            if results is not None:
-                h, w = rgb_frame.shape[:2]
-                label = "No Hand Detected"
-                color = (100, 100, 100)
-                
-                if results.multi_hand_landmarks and results.multi_handedness:
-                    landmarks = results.multi_hand_landmarks[0]
-                    handedness = results.multi_handedness[0]
-                    
-                    # Extract ALL landmark coordinates with x, y
-                    landmark_list = []
-                    for lm in landmarks.landmark:
-                        landmark_list.extend([lm.x, lm.y])
-                    
-                    # Predict
-                    landmark_array = np.array([landmark_list])
-                    try:
-                        if landmark_array.shape[1] != 42:
-                            label = "Invalid Input"
-                        else:
-                            pred = model.predict(landmark_array)
-                            label = str(pred[0])
-                            
-                            if handedness.classification[0].label == 'Right':
-                                color = (0, 255, 0)
-                            else:
-                                color = (255, 0, 0)
-                            
-                            # Draw landmarks on frame if cv2 available
-                            if cv2_available:
-                                for landmark in landmarks.landmark:
-                                    x = int(landmark.x * w)
-                                    y = int(landmark.y * h)
-                                    cv2.circle(rgb_frame, (x, y), 4, color, -1)
-                            
-                            # Update session state
-                            st.session_state.prediction_history.append(label)
-                            st.session_state.predictions_count[label] += 1
-                            
-                            if len(st.session_state.prediction_history) > 50:
-                                st.session_state.prediction_history.pop(0)
-                    
-                    except Exception as e:
-                        label = "Prediction Error"
-                        st.error(f"Error: {str(e)}")
-                
-                # Draw title box with prediction if cv2 available
-                if cv2_available:
-                    try:
-                        cv2.rectangle(rgb_frame, (10, 10), (w-10, 70), color, -1)
-                        cv2.putText(rgb_frame, f"SIGN: {label}", (20, 55),
-                                   cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 2)
-                    except:
-                        pass
-                
-                # Display processed frame
-                st.image(rgb_frame, use_column_width=True, channels="RGB")
-                
-                # Show stats
-                col1, col2 = st.columns(2)
-                with col1:
-                    st.metric("Prediction", label)
-                with col2:
-                    st.metric("Total Detections", len(st.session_state.prediction_history))
+            except Exception as e:
+                st.error(f"Camera Error: {str(e)}")
     else:
-        st.markdown('<div class="status-badge status-warning">⏸️ Ready</div>', unsafe_allow_html=True)
-        st.info("👆 Click above to take a photo of your hand sign")
+        st.markdown('<div class="status-badge status-warning">⏸️ Stopped</div>', unsafe_allow_html=True)
+        st.info("👆 Click **'Start Live Detection'** to begin real-time sign detection")
 
 
 with col_sidebar:
