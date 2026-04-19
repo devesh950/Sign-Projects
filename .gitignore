@@ -25,4 +25,5 @@ sign_model.h5
 # model.pkl is included for deployment
 
 # Streamlit
-.streamlit/
+.streamlit/secrets.toml
+# .streamlit/config.toml is included for deployment
