@@ -3,8 +3,13 @@ warnings.filterwarnings('ignore', category=DeprecationWarning)
 warnings.filterwarnings('ignore', message='.*GetPrototype.*')
 
 import os
+import sys
+
+# Set graphics/display options BEFORE any imports that might use graphics
 os.environ['DISPLAY'] = ''
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+os.environ['LIBGL_ALWAYS_INDIRECT'] = '1'  # Use indirect rendering
+os.environ['MESA_GL_VERSION_OVERRIDE'] = '3.3'  # Override GL version
 
 import streamlit as st
 import numpy as np
@@ -16,41 +21,57 @@ from PIL import Image
 # Check if running on Streamlit Cloud
 IS_STREAMLIT_CLOUD = "STREAMLIT_SERVER_HEADLESS" in os.environ
 
-# Only try to import MediaPipe once at module level
+# Lazy load MediaPipe only when needed
 MEDIAPIPE_AVAILABLE = False
 MEDIAPIPE_ERROR = None
+_MEDIAPIPE_MODULE = None
 
 def load_mediapipe():
-    """Load MediaPipe - safe import"""
-    global MEDIAPIPE_AVAILABLE, MEDIAPIPE_ERROR
+    """Load MediaPipe with proper error handling"""
+    global MEDIAPIPE_AVAILABLE, MEDIAPIPE_ERROR, _MEDIAPIPE_MODULE
     
-    if MEDIAPIPE_AVAILABLE:
-        try:
-            import mediapipe as mp
-            mp_hands = mp.solutions.hands
-            return mp_hands.Hands(
-                static_image_mode=False,
-                max_num_hands=1,
-                min_detection_confidence=0.5,
-                min_tracking_confidence=0.5
-            )
-        except Exception as e:
-            MEDIAPIPE_ERROR = str(e)
-            return None
+    # Return cached module if already loaded
+    if _MEDIAPIPE_MODULE is not None:
+        return _MEDIAPIPE_MODULE
+    
+    # Don't try again if we already know it failed
+    if MEDIAPIPE_ERROR is not None and "libGL" in MEDIAPIPE_ERROR:
+        return None
     
     try:
-        import mediapipe as mp
+        # Suppress MediaPipe warnings during import
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            import mediapipe as mp
+        
         MEDIAPIPE_AVAILABLE = True
         mp_hands = mp.solutions.hands
-        return mp_hands.Hands(
+        
+        # Create and cache the hands detector
+        _MEDIAPIPE_MODULE = mp_hands.Hands(
             static_image_mode=False,
             max_num_hands=1,
             min_detection_confidence=0.5,
             min_tracking_confidence=0.5
         )
+        return _MEDIAPIPE_MODULE
+        
     except Exception as e:
         MEDIAPIPE_AVAILABLE = False
-        MEDIAPIPE_ERROR = str(e)
+        error_str = str(e)
+        MEDIAPIPE_ERROR = error_str
+        
+        # Log the specific error for debugging
+        if "libGL" in error_str:
+            st.warning(f"""
+            ⚠️ **Graphics Library Issue**: {error_str}
+            
+            MediaPipe requires graphics libraries. Try:
+            1. **Linux**: `sudo apt-get install libgl1-mesa-glx`
+            2. **Restart Streamlit**: Press Ctrl+C and run `streamlit run app.py` again
+            3. **Run locally instead of cloud deployment**
+            """)
+        
         return None
 
 # cv2 will be imported lazily when needed (to avoid libGL.so.1 error on Streamlit Cloud)
@@ -420,21 +441,36 @@ with col_camera:
     if st.session_state.camera_running:
         st.markdown('<div class="status-badge status-success">🔴 LIVE</div>', unsafe_allow_html=True)
         
-        # Create a placeholder for continuous updates
-        frame_placeholder = st.empty()
-        stats_col1, stats_col2 = st.columns(2)
-        pred_placeholder = stats_col1.empty()
-        count_placeholder = stats_col2.empty()
-        
-        # Load MediaPipe once
+        # Try to load MediaPipe
         hands = load_mediapipe()
-        cv2_available = ensure_cv2()
         
         if hands is None:
-            st.error(f"❌ MediaPipe Error: {MEDIAPIPE_ERROR or 'Unable to load'}")
-            if IS_STREAMLIT_CLOUD:
-                st.info("💡 Camera detection requires running locally: `streamlit run app.py`")
+            st.error(f"❌ MediaPipe Not Available")
+            
+            if MEDIAPIPE_ERROR and "libGL" in MEDIAPIPE_ERROR:
+                st.error("""
+                **Graphics Library Missing**
+                
+                MediaPipe needs graphics libraries. 
+                
+                **Fix it:**
+                - On Ubuntu/Debian: `sudo apt-get install libgl1-mesa-glx`
+                - On Fedora: `sudo dnf install mesa-libGL`
+                - On CentOS: `sudo yum install mesa-libGL`
+                - **Then restart Streamlit**: Press Ctrl+C and run `streamlit run app.py` again
+                """)
+            else:
+                st.info(f"Error: {MEDIAPIPE_ERROR}")
         else:
+            # Create a placeholder for continuous updates
+            frame_placeholder = st.empty()
+            stats_col1, stats_col2 = st.columns(2)
+            pred_placeholder = stats_col1.empty()
+            count_placeholder = stats_col2.empty()
+            
+            # Ensure cv2 is imported for landmark drawing
+            cv2_available = ensure_cv2()
+            
             # Continuous camera capture
             try:
                 camera_input = st.camera_input("📷 Camera", key="live_camera_input")
@@ -446,68 +482,73 @@ with col_camera:
                     rgb_frame = frame.copy()
                     
                     # Process frame with MediaPipe
-                    results = hands.process(rgb_frame)
+                    try:
+                        results = hands.process(rgb_frame)
+                    except Exception as e:
+                        st.error(f"Frame processing error: {str(e)}")
+                        results = None
                     
-                    h, w = rgb_frame.shape[:2]
-                    label = "No Hand"
-                    color = (100, 100, 100)
-                    
-                    if results.multi_hand_landmarks and results.multi_handedness:
-                        landmarks = results.multi_hand_landmarks[0]
-                        handedness = results.multi_handedness[0]
+                    if results is not None:
+                        h, w = rgb_frame.shape[:2]
+                        label = "No Hand"
+                        color = (100, 100, 100)
                         
-                        # Extract ALL landmark coordinates with x, y
-                        landmark_list = []
-                        for lm in landmarks.landmark:
-                            landmark_list.extend([lm.x, lm.y])
+                        if results.multi_hand_landmarks and results.multi_handedness:
+                            landmarks = results.multi_hand_landmarks[0]
+                            handedness = results.multi_handedness[0]
+                            
+                            # Extract ALL landmark coordinates with x, y
+                            landmark_list = []
+                            for lm in landmarks.landmark:
+                                landmark_list.extend([lm.x, lm.y])
+                            
+                            # Predict
+                            landmark_array = np.array([landmark_list])
+                            
+                            try:
+                                if landmark_array.shape[1] == 42:
+                                    pred = model.predict(landmark_array)
+                                    label = str(pred[0])
+                                    
+                                    if handedness.classification[0].label == 'Right':
+                                        color = (0, 255, 0)  # Green for right
+                                    else:
+                                        color = (255, 0, 0)  # Red for left
+                                    
+                                    # Draw landmarks on frame if cv2 available
+                                    if cv2_available:
+                                        for landmark in landmarks.landmark:
+                                            x = int(landmark.x * w)
+                                            y = int(landmark.y * h)
+                                            cv2.circle(rgb_frame, (x, y), 5, color, -1)
+                                    
+                                    # Update session state
+                                    st.session_state.prediction_history.append(label)
+                                    st.session_state.predictions_count[label] += 1
+                                    
+                                    if len(st.session_state.prediction_history) > 100:
+                                        st.session_state.prediction_history.pop(0)
+                            
+                            except Exception as e:
+                                label = f"Prediction Error: {str(e)}"
                         
-                        # Predict
-                        landmark_array = np.array([landmark_list])
+                        # Draw title box with prediction if cv2 available
+                        if cv2_available:
+                            try:
+                                cv2.rectangle(rgb_frame, (10, 10), (w-10, 80), color, -2)
+                                cv2.putText(rgb_frame, f"SIGN: {label}", (20, 60),
+                                           cv2.FONT_HERSHEY_SIMPLEX, 2, (255, 255, 255), 3)
+                            except:
+                                pass
                         
-                        try:
-                            if landmark_array.shape[1] == 42:
-                                pred = model.predict(landmark_array)
-                                label = str(pred[0])
-                                
-                                if handedness.classification[0].label == 'Right':
-                                    color = (0, 255, 0)  # Green for right
-                                else:
-                                    color = (255, 0, 0)  # Red for left
-                                
-                                # Draw landmarks on frame if cv2 available
-                                if cv2_available:
-                                    for landmark in landmarks.landmark:
-                                        x = int(landmark.x * w)
-                                        y = int(landmark.y * h)
-                                        cv2.circle(rgb_frame, (x, y), 5, color, -1)
-                                
-                                # Update session state
-                                st.session_state.prediction_history.append(label)
-                                st.session_state.predictions_count[label] += 1
-                                
-                                if len(st.session_state.prediction_history) > 100:
-                                    st.session_state.prediction_history.pop(0)
+                        # Display frame
+                        frame_placeholder.image(rgb_frame, use_column_width=True, channels="RGB")
                         
-                        except Exception as e:
-                            label = "Error"
-                    
-                    # Draw title box with prediction if cv2 available
-                    if cv2_available:
-                        try:
-                            cv2.rectangle(rgb_frame, (10, 10), (w-10, 80), color, -2)
-                            cv2.putText(rgb_frame, f"SIGN: {label}", (20, 60),
-                                       cv2.FONT_HERSHEY_SIMPLEX, 2, (255, 255, 255), 3)
-                        except:
-                            pass
-                    
-                    # Display frame
-                    frame_placeholder.image(rgb_frame, use_column_width=True, channels="RGB")
-                    
-                    # Update stats
-                    with pred_placeholder:
-                        st.metric("Current Prediction", label)
-                    with count_placeholder:
-                        st.metric("Total Detections", len(st.session_state.prediction_history))
+                        # Update stats
+                        with pred_placeholder:
+                            st.metric("Current Prediction", label)
+                        with count_placeholder:
+                            st.metric("Total Detections", len(st.session_state.prediction_history))
             
             except Exception as e:
                 st.error(f"Camera Error: {str(e)}")
