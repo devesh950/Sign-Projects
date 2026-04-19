@@ -8,7 +8,6 @@ import joblib
 from collections import Counter
 from datetime import datetime
 import os
-import cv2
 from PIL import Image
 
 # Try to import MediaPipe (may fail on Streamlit Cloud)
@@ -17,6 +16,23 @@ try:
     MEDIAPIPE_AVAILABLE = True
 except ImportError:
     MEDIAPIPE_AVAILABLE = False
+
+# cv2 will be imported lazily when needed (to avoid libGL.so.1 error on Streamlit Cloud)
+CV2_AVAILABLE = False
+cv2 = None
+
+def ensure_cv2():
+    """Lazily import cv2 only when needed"""
+    global CV2_AVAILABLE, cv2
+    if cv2 is None:
+        try:
+            import cv2 as cv2_module
+            cv2 = cv2_module
+            CV2_AVAILABLE = True
+        except ImportError as e:
+            CV2_AVAILABLE = False
+            return False
+    return True
 
 # Check if running on Streamlit Cloud
 IS_STREAMLIT_CLOUD = "STREAMLIT_SERVER_HEADLESS" in os.environ or "streamlit" in os.environ.get("USER", "")
@@ -369,79 +385,83 @@ with col_camera:
         if camera_input is not None:
             st.markdown('<div class="status-badge status-success">✅ Camera Active</div>', unsafe_allow_html=True)
             
-            # Convert camera image to numpy array
-            image = Image.open(camera_input)
-            frame = np.array(image)
-            
-            # Convert RGB to BGR for OpenCV if needed, but we'll work with RGB
-            rgb_frame = frame
-            
-            # Load MediaPipe
-            hands = load_mediapipe()
-            if hands is None:
-                st.error("❌ Failed to initialize MediaPipe")
+            # Ensure cv2 is imported
+            if not ensure_cv2():
+                st.error("❌ OpenCV not available in this environment")
             else:
-                # Process frame
-                results = hands.process(rgb_frame)
+                # Convert camera image to numpy array
+                image = Image.open(camera_input)
+                frame = np.array(image)
                 
-                h, w = rgb_frame.shape[:2]
-                label = "No Hand Detected"
-                color = (100, 100, 100)  # Gray for RGB
+                # Convert RGB to BGR for OpenCV if needed, but we'll work with RGB
+                rgb_frame = frame
                 
-                if results.multi_hand_landmarks and results.multi_handedness:
-                    landmarks = results.multi_hand_landmarks[0]
-                    handedness = results.multi_handedness[0]
+                # Load MediaPipe
+                hands = load_mediapipe()
+                if hands is None:
+                    st.error("❌ Failed to initialize MediaPipe")
+                else:
+                    # Process frame
+                    results = hands.process(rgb_frame)
                     
-                    # Extract ALL landmark coordinates with x, y
-                    landmark_list = []
-                    for lm in landmarks.landmark:
-                        landmark_list.extend([lm.x, lm.y])
+                    h, w = rgb_frame.shape[:2]
+                    label = "No Hand Detected"
+                    color = (100, 100, 100)  # Gray for RGB
                     
-                    # Predict
-                    landmark_array = np.array([landmark_list])
-                    try:
-                        if landmark_array.shape[1] != 42:
-                            label = "Invalid Input"
-                        else:
-                            pred = model.predict(landmark_array)
-                            label = str(pred[0])
-                            
-                            if handedness.classification[0].label == 'Right':
-                                color = (0, 255, 0)  # Green for right hand
+                    if results.multi_hand_landmarks and results.multi_handedness:
+                        landmarks = results.multi_hand_landmarks[0]
+                        handedness = results.multi_handedness[0]
+                        
+                        # Extract ALL landmark coordinates with x, y
+                        landmark_list = []
+                        for lm in landmarks.landmark:
+                            landmark_list.extend([lm.x, lm.y])
+                        
+                        # Predict
+                        landmark_array = np.array([landmark_list])
+                        try:
+                            if landmark_array.shape[1] != 42:
+                                label = "Invalid Input"
                             else:
-                                color = (255, 0, 0)  # Red for left hand
-                            
-                            # Draw landmarks on frame
-                            for landmark in landmarks.landmark:
-                                x = int(landmark.x * w)
-                                y = int(landmark.y * h)
-                                cv2.circle(rgb_frame, (x, y), 4, color, -1)
-                            
-                            # Update session state
-                            st.session_state.prediction_history.append(label)
-                            st.session_state.predictions_count[label] += 1
-                            
-                            if len(st.session_state.prediction_history) > 50:
-                                st.session_state.prediction_history.pop(0)
+                                pred = model.predict(landmark_array)
+                                label = str(pred[0])
+                                
+                                if handedness.classification[0].label == 'Right':
+                                    color = (0, 255, 0)  # Green for right hand
+                                else:
+                                    color = (255, 0, 0)  # Red for left hand
+                                
+                                # Draw landmarks on frame
+                                for landmark in landmarks.landmark:
+                                    x = int(landmark.x * w)
+                                    y = int(landmark.y * h)
+                                    cv2.circle(rgb_frame, (x, y), 4, color, -1)
+                                
+                                # Update session state
+                                st.session_state.prediction_history.append(label)
+                                st.session_state.predictions_count[label] += 1
+                                
+                                if len(st.session_state.prediction_history) > 50:
+                                    st.session_state.prediction_history.pop(0)
+                        
+                        except Exception as e:
+                            label = "Prediction Error"
+                            st.error(f"Error during prediction: {str(e)}")
                     
-                    except Exception as e:
-                        label = "Prediction Error"
-                        st.error(f"Error during prediction: {str(e)}")
-                
-                # Draw title box with prediction
-                cv2.rectangle(rgb_frame, (10, 10), (w-10, 70), color, -1)
-                cv2.putText(rgb_frame, f"SIGN: {label}", (20, 55),
-                           cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 2)
-                
-                # Display processed frame
-                st.image(rgb_frame, use_column_width=True, channels="RGB")
-                
-                # Show stats
-                col1, col2 = st.columns(2)
-                with col1:
-                    st.metric("Prediction", label)
-                with col2:
-                    st.metric("Total Detections", len(st.session_state.prediction_history))
+                    # Draw title box with prediction
+                    cv2.rectangle(rgb_frame, (10, 10), (w-10, 70), color, -1)
+                    cv2.putText(rgb_frame, f"SIGN: {label}", (20, 55),
+                               cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 2)
+                    
+                    # Display processed frame
+                    st.image(rgb_frame, use_column_width=True, channels="RGB")
+                    
+                    # Show stats
+                    col1, col2 = st.columns(2)
+                    with col1:
+                        st.metric("Prediction", label)
+                    with col2:
+                        st.metric("Total Detections", len(st.session_state.prediction_history))
         else:
             st.markdown('<div class="status-badge status-warning">⏸️ Waiting for camera permission</div>', unsafe_allow_html=True)
             st.info("👆 Click the camera icon above and allow access to your camera to start sign detection")
